@@ -249,10 +249,6 @@ class Configs {
           try {
             const localValues = await browser.storage.local.get(null); // keys must be "null" to get only stored values
             this._log('load: successfully loaded local storage');
-            const observers = [...this._observers, ...this._localLoadedObservers];
-            for (const [key, value] of Object.entries(localValues)) {
-              this.$notifyToObservers({ key, value, observers }, 'onLocalLoaded');
-            }
             return localValues;
           }
           catch(e) {
@@ -374,6 +370,9 @@ class Configs {
         this._updateLocked(key, true);
       }
       this._log('load: locked state is applied');
+      // Observers must be called immediately, because they may change how to
+      // load values from the sync storage (for example, the "sync" property).
+      this._notifyLocalLoaded(localValues || {});
       this.$listeningChanges = true;
       if (this.sync &&
           (this._syncKeys ||
@@ -381,8 +380,10 @@ class Configs {
         try {
           browser.storage.sync.get(this._syncKeys).then(syncedValues => {
             this._log('load: successfully loaded sync storage');
-            if (!syncedValues)
+            if (!syncedValues) {
+              this._syncLoadedResolver();
               return;
+            }
             for (const key of Object.keys(syncedValues)) {
               this._applySyncedValue(key, syncedValues[key]);
             }
@@ -397,6 +398,10 @@ class Configs {
           this._syncLoadedResolver(error);
           return null;
         }
+      }
+      else {
+        this._log('load: skip sync storage');
+        this._syncLoadedResolver();
       }
       this.$listeningMessages = true;
 
@@ -427,6 +432,23 @@ class Configs {
     catch(e) {
       this._log('load: fatal error: ', e, e.stack);
       throw e;
+    }
+  }
+
+  _notifyLocalLoaded(localValues) {
+    const observers = [...this._observers, ...this._localLoadedObservers];
+    for (const [key, value] of Object.entries(localValues)) {
+      for (const observer of observers) {
+        try {
+          if (typeof observer === 'function')
+            observer(key, value);
+          else if (observer && typeof observer.onLocalLoaded === 'function')
+            observer.onLocalLoaded(key, value);
+        }
+        catch(error) {
+          console.error(error);
+        }
+      }
     }
   }
 
