@@ -412,10 +412,12 @@ class Configs {
 
       this.$_promisedLoad = this.$_promisedLoad.then(() => {
         if (this.$preReceivedChanges.length > 0) {
-          const changes = [...this.$preReceivedChanges];
+          const allChanges = [...this.$preReceivedChanges];
           this.$preReceivedChanges = [];
-          for (const change of changes) {
-            this._onChanged(change, 'internal');
+          for (const { changes, areaName } of allChanges) {
+            if (areaName == 'sync' && !this.sync)
+              continue;
+            this._onChanged(changes, 'internal');
           }
         }
         if (this.$preReceivedMessages.length > 0) {
@@ -623,9 +625,13 @@ class Configs {
       return;
 
     if (!this.$listeningChanges) {
-      this.$preReceivedChanges.push(changes);
+      this.$preReceivedChanges.push({ changes, areaName });
       return;
     }
+
+    // Changes from other devices must be ignored while sync is disabled.
+    if (areaName == 'sync' && !this.sync)
+      return;
 
     this._log('_onChanged ', areaName, () => Object.entries(changes).map(
       ([key, value]) => [key, ...(value && typeof value == 'object' ? ['old', 'oldValue' in value ? value.oldValue : '<MISSING>', 'new', 'newValue' in value ? value.newValue : '<MISSING>'] : [value])]
