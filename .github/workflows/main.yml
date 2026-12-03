@@ -3,7 +3,7 @@ name: CI/CD
 on: [push]
 
 jobs:
-  build:
+  continuous-integration-test:
 
     runs-on: ubuntu-latest
 
