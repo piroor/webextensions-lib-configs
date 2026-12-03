@@ -384,7 +384,7 @@ class Configs {
             if (!syncedValues)
               return;
             for (const key of Object.keys(syncedValues)) {
-              this[key] = syncedValues[key];
+              this._applySyncedValue(key, syncedValues[key]);
             }
             this._syncLoadedResolver();
           }).catch(error => {
@@ -446,7 +446,13 @@ class Configs {
     throw new Error(`invalid access: unknown key ${key}`);
   }
 
-  _setValue(key, value, force = false, { broadcast } = {}) {
+  // Values received from the sync storage must not be written back to it,
+  // otherwise they may overwrite newer values given by other devices.
+  _applySyncedValue(key, value) {
+    this._setValue(key, value, false, { sync: false });
+  }
+
+  _setValue(key, value, force = false, { broadcast, sync } = {}) {
     const newValue = this._clone(value);
 
     if (this._lockedDefaultKeys.has(key) ||
@@ -508,20 +514,25 @@ class Configs {
     catch(e) {
       this._log('save: failed', e);
     }
+    const onSyncError = error => {
+      // This may happen when the quota of the sync storage is exceeded.
+      this._log('sync: failed', error);
+      console.error(`Configs: failed to sync "${key}"`, error);
+    };
     try {
-      if (this.sync && this._syncKeys.includes(key)) {
+      if (sync !== false && this.sync && this._syncKeys.includes(key)) {
         if (shouldReset)
           browser.storage.sync.remove([key]).then(() => {
             this._log('sync: successfully removed', update);
-          });
+          }).catch(onSyncError);
         else
           browser.storage.sync.set(update).then(() => {
             this._log('sync: successfully synced', update);
-          });
+          }).catch(onSyncError);
       }
     }
     catch(e) {
-      this._log('sync: failed', e);
+      onSyncError(e);
     }
     return newValue;
   }
@@ -613,10 +624,10 @@ class Configs {
       if (reset) {
         delete this._userValues[key];
         if (areaName == 'sync')
-          this.$reset(key);
+          this._setValue(key, this._getDefaultValue(key), true, { sync: false });
       }
       else if (areaName == 'sync') {
-        this[key] = change.newValue;
+        this._applySyncedValue(key, change.newValue);
         continue;
       }
 
