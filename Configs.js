@@ -599,6 +599,12 @@ class Configs {
     ).flat());
     const observers = [...this._observers, ...this._changedObservers];
     for (const [key, change] of Object.entries(changes)) {
+      // Storage areas can be used for other purposes by the application
+      // itself, so we need to ignore keys not managed by this library.
+      if (!this._defaultValues.hasOwnProperty(key)) {
+        continue;
+      }
+
       if (change.oldValue === change.newValue) {
         continue;
       }
