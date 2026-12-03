@@ -80,7 +80,9 @@ class Configs {
     this.$logs = [];
     this.$logger = logger;
     this.sync = sync === undefined ? true : !!sync;
-    this._updating = new Map();
+    // Own writes not notified yet, for each storage area.
+    this._updatingLocal = new Map();
+    this._updatingSync = new Map();
     this._observers = new Set();
     this._changedObservers = new Set();
     this._localLoadedObservers = new Set();
@@ -492,8 +494,6 @@ class Configs {
       return newValue;
     }
 
-    const oldValue = this._getValue(key);
-
     const shouldReset = stringified == JSON.stringify(this._getDefaultValue(key));
     this._log(`set: ${key} = ${value}${shouldReset ? ' (reset to default)' : ''}`);
     if (shouldReset)
@@ -506,11 +506,9 @@ class Configs {
 
     const update = {};
     update[key] = newValue;
+    const serializedValue = shouldReset ? undefined : this._serialize(newValue);
     try {
-      const updatingValues = this._updating.get(key) || [];
-      const serializedValue = newValue && typeof newValue == 'object' ? JSON.stringify(newValue) : newValue;
-      updatingValues.push(serializedValue);
-      this._updating.set(key, updatingValues);
+      const writing = this._addWriting(this._updatingLocal, key, serializedValue);
       const updated = shouldReset ?
         browser.storage.local.remove([key]).then(() => {
           this._log('local: successfully removed ', key);
@@ -521,18 +519,15 @@ class Configs {
       updated
         .then(() => {
           setTimeout(() => {
-            const updatingValues = this._updating.get(key);
-            if (!updatingValues ||
-                !updatingValues.includes(serializedValue))
-              return;
             // failsafe: on Thunderbird updates sometimes won't be notified to the page itself.
-            const changes = {};
-            changes[key] = {
-              oldValue,
-              newValue,
-            };
-            this._onChanged(changes, 'internal');
+            // The value is already applied, so we just need to notify observers.
+            if (this._takeWriting(this._updatingLocal, key, writing))
+              this._notifyChanged(key, { reset: shouldReset });
           }, 250);
+        })
+        .catch(error => {
+          this._takeWriting(this._updatingLocal, key, writing);
+          this._log('save: failed', error);
         });
     }
     catch(e) {
@@ -545,20 +540,56 @@ class Configs {
     };
     try {
       if (sync !== false && this.sync && this._syncKeys.includes(key)) {
+        const writing = this._addWriting(this._updatingSync, key, serializedValue);
+        // unchanged values are not notified, so we need to forget them
+        const forget = () => this._takeWriting(this._updatingSync, key, writing);
+        const onSynced = () => setTimeout(forget, 250);
+        const onFailed = error => {
+          forget();
+          onSyncError(error);
+        };
         if (shouldReset)
           browser.storage.sync.remove([key]).then(() => {
             this._log('sync: successfully removed', update);
-          }).catch(onSyncError);
+            onSynced();
+          }).catch(onFailed);
         else
           browser.storage.sync.set(update).then(() => {
             this._log('sync: successfully synced', update);
-          }).catch(onSyncError);
+            onSynced();
+          }).catch(onFailed);
       }
     }
     catch(e) {
       onSyncError(e);
     }
     return newValue;
+  }
+
+  _serialize(value) {
+    return value && typeof value == 'object' ? JSON.stringify(value) : value;
+  }
+
+  // "value" is undefined for a removal.
+  _addWriting(writings, key, value) {
+    const writing = { value };
+    writings.set(key, [...(writings.get(key) || []), writing]);
+    return writing;
+  }
+
+  // Forgets the writing and older ones: changes are notified in the order of
+  // writes, so older ones won't be notified anymore. Returns false if it is
+  // already forgotten.
+  _takeWriting(writings, key, writing) {
+    const pending = writings.get(key) || [];
+    const index = pending.indexOf(writing);
+    if (index < 0)
+      return false;
+    if (index == pending.length - 1)
+      writings.delete(key);
+    else
+      writings.set(key, pending.slice(index + 1));
+    return true;
   }
 
   $lock(key) {
@@ -636,7 +667,6 @@ class Configs {
     this._log('_onChanged ', areaName, () => Object.entries(changes).map(
       ([key, value]) => [key, ...(value && typeof value == 'object' ? ['old', 'oldValue' in value ? value.oldValue : '<MISSING>', 'new', 'newValue' in value ? value.newValue : '<MISSING>'] : [value])]
     ).flat());
-    const observers = [...this._observers, ...this._changedObservers];
     for (const [key, change] of Object.entries(changes)) {
       // Storage areas can be used for other purposes by the application
       // itself, so we need to ignore keys not managed by this library.
@@ -649,13 +679,23 @@ class Configs {
       }
 
       const reset = !('newValue' in change);
-      if (reset) {
-        delete this._userValues[key];
-        if (areaName == 'sync')
+      const serializedValue = reset ? undefined : this._serialize(change.newValue);
+      const writings = areaName == 'sync' ? this._updatingSync : this._updatingLocal;
+      const pending = writings.get(key) || [];
+      const index = pending.findIndex(writing => writing.value === serializedValue);
+      // Writes made after the notified one.
+      const hasNewerValue = index > -1 && pending.slice(index + 1).some(writing => writing.value !== serializedValue);
+      if (index > -1)
+        this._takeWriting(writings, key, pending[index]);
+
+      if (areaName == 'sync') {
+        // Own writes are already applied.
+        if (index > -1)
+          continue;
+        if (reset)
           this._setValue(key, this._getDefaultValue(key), true, { sync: false });
-      }
-      else if (areaName == 'sync') {
-        this._applySyncedValue(key, change.newValue);
+        else
+          this._applySyncedValue(key, change.newValue);
         continue;
       }
 
@@ -667,34 +707,26 @@ class Configs {
       // 3. "true" is notified (updates the stored value to "true" with delay)
       // 4. getting the value - it gets "true" instead of "false"!
       // To avoid such problems, we need to skip applying notified new value
-      // if the notification is from a local change.
-      const updatingValues = this._updating.get(key);
-      const serializedValue = change.newValue && typeof change.newValue == 'object' ? JSON.stringify(change.newValue) : change.newValue;
-      const indexOfNotifiedValue = updatingValues ? updatingValues.indexOf(serializedValue) : -1;
-      const hasNewerValue = indexOfNotifiedValue > -1 ?
-        updatingValues.some((value, index) => index > indexOfNotifiedValue && value !== serializedValue) :
-        false;
-      if (indexOfNotifiedValue > -1)
-        updatingValues.splice(indexOfNotifiedValue, 1);
+      // if the notification is from a local change. Same for removals, which
+      // happen on resetting to the default value.
       if (!hasNewerValue) {
-        if ('newValue' in change)
-          this._userValues[key] = this._clone(change.newValue);
-        else
+        if (reset)
           delete this._userValues[key];
+        else
+          this._userValues[key] = this._clone(change.newValue);
       }
 
-      if (!updatingValues || updatingValues.length == 0)
-        this._updating.delete(key);
-      else
-        this._updating.set(key, updatingValues);
-
-      const value = this._getNonDefaultValue(key);
-
-      if (JSON.stringify(value) === JSON.stringify(this._getDefaultValue(key)))
-        continue;
-
-      this.$notifyToObservers({ key, value, reset, observers }, 'onChangeConfig');
+      this._notifyChanged(key, { reset });
     }
+  }
+
+  _notifyChanged(key, { reset }) {
+    const value = this._getNonDefaultValue(key);
+    if (JSON.stringify(value) === JSON.stringify(this._getDefaultValue(key)))
+      return;
+
+    const observers = [...this._observers, ...this._changedObservers];
+    this.$notifyToObservers({ key, value, reset, observers }, 'onChangeConfig');
   }
 
   $notifyToObservers({ key, value, reset, observers }, observerMethod) {

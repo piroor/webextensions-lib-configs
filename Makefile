@@ -16,3 +16,4 @@ format:
 
 test:
 	node test/configs.test.js
+	node test/own-changes.test.js

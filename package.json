@@ -5,7 +5,7 @@
     "node": ">=20.0.0"
   },
   "scripts": {
-    "test": "node test/configs.test.js"
+    "test": "node test/configs.test.js && node test/own-changes.test.js"
   },
   "devDependencies": {
     "@babel/eslint-parser": "^7.25.9",
