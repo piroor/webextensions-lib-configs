@@ -65,4 +65,12 @@ export default [{
             classes: true,
         }],
     },
+}, {
+    files: ["test/**/*.js"],
+
+    languageOptions: {
+        globals: {
+            ...globals.node,
+        },
+    },
 }];

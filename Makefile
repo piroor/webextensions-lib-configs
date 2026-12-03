@@ -1,7 +1,7 @@
 NPM_MOD_DIR := $(CURDIR)/node_modules
 NPM_BIN_DIR := $(NPM_MOD_DIR)/.bin
 
-.PHONY: install_dependency lint format
+.PHONY: install_dependency lint format test
 
 all: lint
 
@@ -14,3 +14,5 @@ lint:
 format:
 	$(NPM_BIN_DIR)/eslint . --report-unused-disable-directives --fix
 
+test:
+	node test/configs.test.js
